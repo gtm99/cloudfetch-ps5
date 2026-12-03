@@ -5,3 +5,4 @@
 /cloudfetch-posix-asan
 *.o
 __pycache__/
+/app/build/

@@ -770,6 +770,18 @@ def _():
     assert api("GET", "/api/ping")[0] == 200
 
 
+@test("home-screen app: ping identifies us, open-browser from loopback")
+def _():
+    st, d = api("GET", "/api/ping")
+    assert st == 200 and d["app"] == "cloudfetch" and d["port"] == APP_PORT, d
+    st, d = api("GET", "/api/open-browser")
+    assert st == 403, (st, d)
+    st, d = api("POST", "/api/open-browser", {})
+    assert st == 200, (st, d)
+    st, raw, _ = http("GET", APP + "/api/log")
+    assert "open http://127.0.0.1:%d/ in a browser" % APP_PORT in raw.decode()
+
+
 @test("shutdown button")
 def _():
     st, d = api("POST", "/api/shutdown", {})

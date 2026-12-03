@@ -562,10 +562,28 @@ void api_handle(http_req_t *r) {
     cJSON_Delete(body);
     return;
   }
+  if (!strcmp(r->path, "/api/open-browser")) {
+    /* For the home-screen app: only from the console itself, and it only opens our own page. */
+    if (!r->is_loopback || strcmp(r->method, "POST") != 0) {
+      http_send_error(r, 403, "Only the console itself can ask for this");
+    } else {
+      char url[64];
+      snprintf(url, sizeof url, "http://127.0.0.1:%d/", g_cfg.port);
+      int rc = plat_open_browser(url);
+      LOGI("browser requested by the home-screen app: %d", rc);
+      if (rc == 0) http_send_ok(r);
+      else http_send_error(r, 500, "The browser did not start (0x%08x)", (unsigned)rc);
+    }
+    cJSON_Delete(body);
+    return;
+  }
   if (!strcmp(r->path, "/api/ping")) {
-    char out[96];
-    snprintf(out, sizeof out, "{\"ok\":true,\"pin_required\":%s,\"authed\":%s}", g_cfg.pin[0] ? "true" : "false",
-             authorized(r) ? "true" : "false");
+    char out[256], ip[64];
+    plat_local_ip(ip, sizeof ip);
+    snprintf(out, sizeof out,
+             "{\"ok\":true,\"app\":\"cloudfetch\",\"version\":\"%s\",\"ip\":\"%s\",\"port\":%d,"
+             "\"pin_required\":%s,\"authed\":%s}",
+             APP_VERSION, ip, g_cfg.port, g_cfg.pin[0] ? "true" : "false", authorized(r) ? "true" : "false");
     http_send_json(r, 200, out);
     cJSON_Delete(body);
     return;
