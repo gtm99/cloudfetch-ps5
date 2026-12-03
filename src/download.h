@@ -18,6 +18,8 @@ typedef struct dl_req {
   int64_t expected_size;    /* -1 if unknown */
   int speed_limit_kbps;
   int allow_html;           /* the file really is a web page */
+  int connections;          /* >1: download in parallel pieces when the server allows ranges */
+  int ranges_ok;            /* the probe saw a 206 */
 
   /* MEGA: AES-128-CTR decryption while writing */
   int mega;

@@ -7,6 +7,7 @@ typedef struct cf_config {
   int port;                 /* web UI port */
   char pin[32];             /* empty = no PIN */
   int max_parallel;         /* concurrent jobs */
+  int connections;          /* parallel pieces per file (1 = off) */
   int max_retries;          /* per file, reset after progress */
   int speed_limit_kbps;     /* 0 = unlimited */
   int notify_done;          /* PS5 toast when a job finishes */
@@ -20,6 +21,7 @@ typedef struct cf_config {
   char default_dest[CF_PATH_MAX];
   char default_image_dest[CF_PATH_MAX];
   char user_agent[128];
+  int auto_update;          /* check GitHub releases daily and update when idle */
 } cf_config_t;
 
 extern cf_config_t g_cfg;

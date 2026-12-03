@@ -25,6 +25,9 @@ elfldr supports.
 - Retries with backoff (count is configurable). The download link is resolved again on each retry, because
   Google Drive and MEGA links expire.
 - Pause, resume, retry, cancel and remove. Shows progress, speed and time left.
+- Parallel pieces: a large file (32 MB and up) on a server that supports ranges is downloaded over several
+  connections at once (4 by default, 1 to 8 in Settings). Each piece resumes on its own after a pause or a
+  restart. A connection that finishes early takes over half of the biggest piece left.
 - Downloads keep running if the browser closes. The queue is saved to `/data/cloudfetch/queue.json` and picks
   up again when the payload restarts.
 - Before starting, checks free space for the archive plus its extracted contents. For a single remote zip it
@@ -155,7 +158,7 @@ mbedTLS 3.6.4, curl 8.11.1 and libarchive 3.8.1.
 ```sh
 sudo apt install libcurl4-openssl-dev libarchive-dev libmbedtls-dev zip p7zip-full python3
 make -f Makefile.posix
-make -f Makefile.posix test          # 46 end-to-end tests with mocked cloud services
+make -f Makefile.posix test          # 51 end-to-end tests with mocked cloud services
 ./cloudfetch-posix -p 9595 -d ./data # then open http://localhost:9595
 ```
 
@@ -211,6 +214,48 @@ The kit needs clang-18, lld-18, ninja, python3, wget and unzip. It downloads its
 zlib. If zlib.net is unreachable, put zlib-1.3.2.tar.gz from the GitHub release in
 `<kit>/.deps/native/zlib/`. The hash is the same. The app source is GPL-3.0, because it builds on the kit's
 GPL-3.0 renderer.
+
+### Sending links from your phone
+
+Open `http://<ps5-ip>:9595/send` on your phone. It's a small page with a link box and a **Send to PS5** button,
+and the download starts on the console right away. Add it to your home screen for one-tap access. The full UI
+(`/`) also works on a phone.
+
+**"Send to PS5" in the Android share menu**, using the free app *HTTP Shortcuts* (Play Store):
+
+1. Create a new shortcut and choose **Regular shortcut**.
+2. Set the method to **POST** and the URL to `http://<ps5-ip>:9595/api/jobs`.
+3. Under *Request body*, choose **Custom text** with content type `application/json`, and enter
+   `{"text": "{{share text}}"}`. Insert `{{share text}}` with the variable button: create a *Text* variable,
+   and tick "Allow receiving value from share dialog".
+4. If you set a PIN, add the header `X-PIN` with your PIN.
+5. Under *Trigger & execution*, turn on showing it in the share menu.
+
+Now, in any app or browser, **Share → Send to PS5** sends the link. Any link inside the shared text is picked
+out, and a PS5 notification confirms it arrived.
+
+On **iPhone**, make a Shortcut that accepts URLs from the Share Sheet. Use *Get Contents of URL* with method
+POST to the same address, a JSON body with a `text` field set to the Shortcut Input, and the `X-PIN` header if
+you set a PIN.
+
+### Updates
+
+CloudFetch updates itself from the releases of
+[github.com/gtm99/cloudfetch-ps5](https://github.com/gtm99/cloudfetch-ps5):
+
+- **Automatic:** it checks 90 seconds after starting, then once a day. When nothing is downloading, it updates.
+- **Manual:** use *Settings → Updates → Check for updates*, then **Update now**.
+- **What an update does:**
+  1. Downloads the new `cloudfetch.elf` and checks its SHA-256 against the release.
+  2. Refreshes the home-screen app in `/data/homebrew/PPSA99595`, if it's installed.
+  3. Replaces `/data/OnionHEN/payloads/cloudfetch.elf`, if you auto-start it from there.
+  4. Keeps a copy in `/data/cloudfetch/cloudfetch.elf`.
+  5. Sends the new ELF to elfldr. It replaces the running copy, and the queue carries on.
+- **Turning it off:** clear *Update CloudFetch automatically* in Settings.
+
+To publish a release: build `cloudfetch.elf` and `app/build/PPSA99595.zip`, then create a GitHub release tagged
+`vX.Y.Z` with both files attached. The repository must be public, because the console reads releases without
+signing in.
 
 ### Auto-start with OnionHEN
 
@@ -343,7 +388,7 @@ CloudFetch uses its own setting, which defaults to 10101.
 
 ## Limitations and untested parts
 
-The Linux build passes all 46 end-to-end tests. They cover the download engine, resume, each cloud handler
+The Linux build passes all 51 end-to-end tests. They cover the download engine, resume, each cloud handler
 (mocked), all archive formats, lists, the kstuff and install paths (faked), the proxy, the PIN, ports, single
 instance and shutdown. The PS5 build compiles and links with the SDK.
 

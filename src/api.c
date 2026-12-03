@@ -7,6 +7,7 @@
 #include "log.h"
 #include "pipeline.h"
 #include "platform.h"
+#include "update.h"
 #include "queue.h"
 #include "serve.h"
 #include "smp.h"
@@ -22,6 +23,8 @@ extern const unsigned char asset_index_html[];
 extern const size_t asset_index_html_len;
 extern const unsigned char asset_app_js[];
 extern const size_t asset_app_js_len;
+extern const unsigned char asset_send_html[];
+extern const size_t asset_send_html_len;
 extern const unsigned char asset_style_css[];
 extern const size_t asset_style_css_len;
 
@@ -431,6 +434,9 @@ static void handle_add(http_req_t *r, cJSON *body) {
     return;
   }
   cJSON *lv = cJSON_GetObjectItemCaseSensitive(body, "links");
+  /* Phone shortcuts send whatever was shared: {"url": ...} or {"text": "Look at this https://..."} */
+  if (!lv) lv = cJSON_GetObjectItemCaseSensitive(body, "url");
+  if (!lv) lv = cJSON_GetObjectItemCaseSensitive(body, "text");
   char *text = NULL;
   if (cJSON_IsString(lv)) {
     text = strdup(lv->valuestring);
@@ -470,6 +476,7 @@ static void handle_add(http_req_t *r, cJSON *body) {
     http_send_error(r, 500, "%s", err[0] ? err : "Could not add");
     return;
   }
+  if (!r->is_loopback && g_cfg.notify_done) plat_notify(APP_NAME ": %d download%s added from your phone or PC", added, added > 1 ? "s" : "");
   cJSON *o = cJSON_CreateObject();
   cJSON_AddBoolToObject(o, "ok", 1);
   cJSON_AddItemToObject(o, "ids", ids);
@@ -518,6 +525,10 @@ void api_handle(http_req_t *r) {
   if (!strcmp(r->method, "GET") || r->head_only) {
     if (!strcmp(r->path, "/") || !strcmp(r->path, "/index.html")) {
       serve_asset(r, asset_index_html, asset_index_html_len, "text/html; charset=utf-8");
+      return;
+    }
+    if (!strcmp(r->path, "/send") || !strcmp(r->path, "/send.html")) {
+      serve_asset(r, asset_send_html, asset_send_html_len, "text/html; charset=utf-8");
       return;
     }
     if (!strcmp(r->path, "/app.js")) {
@@ -658,6 +669,16 @@ void api_handle(http_req_t *r) {
     } else {
       http_send_error(r, 502, "%s", err);
     }
+  } else if (!strcmp(r->path, "/api/update") && !is_post) {
+    char *s = update_status_json();
+    http_send_json(r, 200, s ? s : "{}");
+    free(s);
+  } else if (!strcmp(r->path, "/api/update/check") && is_post) {
+    if (update_request_check() == 0) http_send_ok(r);
+    else http_send_error(r, 409, "An update check or update is already running");
+  } else if (!strcmp(r->path, "/api/update/apply") && is_post) {
+    if (update_request_apply() == 0) http_send_ok(r);
+    else http_send_error(r, 409, "An update check or update is already running");
   } else if (!strcmp(r->path, "/api/shutdown") && is_post) {
     http_send_ok(r);
     LOGI("shutdown requested from the web UI");

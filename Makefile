@@ -22,11 +22,11 @@ DEPS    := deps/ps5
 BUILD   := build/ps5
 
 SRC := src/main.c src/api.c src/httpd.c src/queue.c src/pipeline.c src/download.c \
-       src/resolve.c src/mega.c src/extract.c src/smp.c src/storage.c src/serve.c \
+       src/resolve.c src/mega.c src/extract.c src/update.c src/smp.c src/storage.c src/serve.c \
        src/config.c src/log.c src/util.c src/platform_common.c src/platform_ps5.c \
        third_party/cjson/cJSON.c
 GEN := $(BUILD)/assets.c $(BUILD)/cabundle.c
-WEB := web/index.html web/app.js web/style.css
+WEB := web/index.html web/app.js web/style.css web/send.html
 
 CFLAGS := -O2 -g -Wall -Wno-unused-function -Wno-unknown-warning-option -Wno-unreachable-code-generic-assoc -I$(DEPS)/include -Isrc -DAPP_VERSION=\"$(VERSION)\" \
           -DCURL_STATICLIB
@@ -45,7 +45,7 @@ deps:
 
 $(BUILD)/assets.c: $(WEB) tools/bin2c.py
 	@mkdir -p $(BUILD)
-	python3 tools/bin2c.py $@ asset_index_html=web/index.html asset_app_js=web/app.js asset_style_css=web/style.css
+	python3 tools/bin2c.py $@ asset_index_html=web/index.html asset_app_js=web/app.js asset_style_css=web/style.css asset_send_html=web/send.html
 
 $(BUILD)/cabundle.c: certs/cacert.pem tools/bin2c.py
 	@mkdir -p $(BUILD)

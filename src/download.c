@@ -259,6 +259,387 @@ static int file_progress_cb(void *ud, curl_off_t dltotal, curl_off_t dlnow, curl
   return 0;
 }
 
+/* ================================================================ parallel pieces
+ * The file is split into ranges fetched over several connections and written in place with
+ * pwrite. Progress per piece is kept in <out>.part.seg so a pause or restart resumes every piece.
+ * When a connection finishes early it takes over the second half of the biggest piece left. */
+#define SEG_MIN_FILE (32LL * 1024 * 1024) /* smaller files: one connection is fine */
+#define SEG_MIN_SPLIT (8LL * 1024 * 1024) /* don't split a piece below this */
+#define SEG_MAX 64
+#define SEG_MAX_ERRORS 6
+
+typedef struct {
+  int64_t start, end; /* inclusive */
+  int64_t done;
+  CURL *c;
+  int errors;
+  int hit_end;  /* writer reached `end` after a split: stop this transfer */
+  int bad;      /* answered 200 / HTML / wrong range */
+  long code;
+  char ctype[64];
+  int64_t cr_start;
+  int checked;
+  struct mseg_ctx *m;
+} seg_t;
+
+typedef struct mseg_ctx {
+  dl_req_t *r;
+  int fd;
+  int64_t total;
+  seg_t seg[SEG_MAX];
+  int nseg;
+  mega_ctr_t ctr;
+  int have_ctr;
+  int io_error, io_errno;
+} mseg_t;
+
+static int64_t seg_len(const seg_t *s) { return s->end - s->start + 1; }
+
+static size_t seg_header_cb(char *line, size_t sz, size_t n, void *ud) {
+  seg_t *s = ud;
+  size_t len = sz * n;
+  const char *v;
+  size_t vl;
+  if (len > 5 && !strncmp(line, "HTTP/", 5)) {
+    const char *sp = memchr(line, ' ', len);
+    s->code = sp ? strtol(sp + 1, NULL, 10) : 0;
+    s->ctype[0] = 0;
+    s->cr_start = -1;
+  } else if (header_is(line, len, "Content-Type", &v, &vl)) {
+    copy_hdr(s->ctype, sizeof s->ctype, v, vl);
+  } else if (header_is(line, len, "Content-Range", &v, &vl)) {
+    char tmp[128];
+    copy_hdr(tmp, sizeof tmp, v, vl);
+    const char *b = strstr(tmp, "bytes ");
+    s->cr_start = b ? strtoll(b + 6, NULL, 10) : -1;
+  }
+  return len;
+}
+
+static size_t seg_write_cb(char *data, size_t sz, size_t n, void *ud) {
+  seg_t *s = ud;
+  mseg_t *m = s->m;
+  size_t len = sz * n;
+  if (!s->checked) {
+    s->checked = 1;
+    if (s->code != 206 || s->cr_start != s->start + s->done ||
+        (strncasecmp(s->ctype, "text/html", 9) == 0 && !m->r->allow_html)) {
+      s->bad = 1;
+      return 0;
+    }
+  }
+  int64_t left = seg_len(s) - s->done;
+  size_t take = (int64_t)len > left ? (size_t)left : len;
+  if (take) {
+    int64_t off = s->start + s->done;
+    if (m->have_ctr) mega_ctr_apply(&m->ctr, (uint64_t)off, (unsigned char *)data, take);
+    size_t w = 0;
+    while (w < take) {
+      ssize_t k = pwrite(m->fd, data + w, take - w, (off_t)(off + (int64_t)w));
+      if (k < 0) {
+        if (errno == EINTR) continue;
+        m->io_error = 1;
+        m->io_errno = errno;
+        return 0;
+      }
+      w += (size_t)k;
+    }
+    s->done += (int64_t)take;
+    m->r->made_progress = 1;
+  }
+  if (s->done >= seg_len(s)) {
+    if (take < len) {
+      s->hit_end = 1; /* this piece was split: the rest belongs to another connection */
+      return 0;
+    }
+  }
+  return len;
+}
+
+static void seg_state_path(const dl_req_t *r, char *out, size_t cap) { snprintf(out, cap, "%s.part.seg", r->out_path); }
+
+static void seg_save(mseg_t *m) {
+  char path[CF_PATH_MAX + 16], *buf;
+  seg_state_path(m->r, path, sizeof path);
+  size_t cap = 64 + (size_t)m->nseg * 72;
+  buf = malloc(cap);
+  if (!buf) return;
+  size_t off = (size_t)snprintf(buf, cap, "CFSEG1 %lld %d\n", (long long)m->total, m->nseg);
+  for (int i = 0; i < m->nseg; i++)
+    off += (size_t)snprintf(buf + off, cap - off, "%lld %lld %lld\n", (long long)m->seg[i].start,
+                            (long long)m->seg[i].end, (long long)m->seg[i].done);
+  write_file_atomic(path, buf, off);
+  free(buf);
+}
+
+static int seg_load(mseg_t *m) {
+  char path[CF_PATH_MAX + 16];
+  seg_state_path(m->r, path, sizeof path);
+  char *t = read_text_file(path, 64 * 1024, NULL);
+  if (!t) return -1;
+  long long total = 0;
+  int n = 0, pos = 0;
+  int ok = sscanf(t, "CFSEG1 %lld %d\n%n", &total, &n, &pos) == 2 && total == m->total && n > 0 && n <= SEG_MAX;
+  const char *p = t + pos;
+  int64_t covered = 0;
+  for (int i = 0; ok && i < n; i++) {
+    long long a, b, d;
+    int used = 0;
+    if (sscanf(p, "%lld %lld %lld\n%n", &a, &b, &d, &used) != 3 || a < 0 || b < a || b >= total || d < 0 ||
+        d > b - a + 1) {
+      ok = 0;
+      break;
+    }
+    p += used;
+    m->seg[i].start = a;
+    m->seg[i].end = b;
+    m->seg[i].done = d;
+    covered += b - a + 1;
+  }
+  free(t);
+  if (!ok || covered != m->total) return -1;
+  m->nseg = n;
+  if (m->have_ctr)
+    for (int i = 0; i < n; i++) m->seg[i].done -= m->seg[i].done % 16; /* CTR stays block-aligned */
+  return 0;
+}
+
+static void seg_plan(mseg_t *m, int conns) {
+  int64_t piece = m->total / conns;
+  m->nseg = conns;
+  for (int i = 0; i < conns; i++) {
+    m->seg[i].start = (int64_t)i * piece;
+    m->seg[i].end = i == conns - 1 ? m->total - 1 : (int64_t)(i + 1) * piece - 1;
+    m->seg[i].done = 0;
+  }
+}
+
+/* Give an idle connection a piece: an unfinished one nobody works on, or half of the biggest. */
+static int seg_pick(mseg_t *m) {
+  for (int i = 0; i < m->nseg; i++)
+    if (!m->seg[i].c && m->seg[i].done < seg_len(&m->seg[i]) && m->seg[i].errors < SEG_MAX_ERRORS) return i;
+  if (m->nseg >= SEG_MAX) return -1;
+  int best = -1;
+  int64_t best_left = 0;
+  for (int i = 0; i < m->nseg; i++) {
+    int64_t left = seg_len(&m->seg[i]) - m->seg[i].done;
+    if (m->seg[i].c && left > best_left) {
+      best_left = left;
+      best = i;
+    }
+  }
+  if (best < 0 || best_left < 2 * SEG_MIN_SPLIT) return -1;
+  seg_t *b = &m->seg[best];
+  int64_t split = b->start + b->done + best_left / 2;
+  split -= split % 16;
+  seg_t *nw = &m->seg[m->nseg];
+  memset(nw, 0, sizeof *nw);
+  nw->start = split;
+  nw->end = b->end;
+  b->end = split - 1; /* the running transfer stops itself at the new end */
+  return m->nseg++;
+}
+
+static CURL *seg_easy(mseg_t *m, seg_t *s, const char *authh_hdr, struct curl_slist *hdrs, int conns) {
+  CF_UNUSED(authh_hdr);
+  CURL *c = curl_easy_init();
+  if (!c) return NULL;
+  common_opts(c, m->r->url);
+  if (hdrs) curl_easy_setopt(c, CURLOPT_HTTPHEADER, hdrs);
+  char range[64];
+  snprintf(range, sizeof range, "%lld-%lld", (long long)(s->start + s->done), (long long)s->end);
+  curl_easy_setopt(c, CURLOPT_RANGE, range); /* copied by curl */
+  curl_easy_setopt(c, CURLOPT_HEADERFUNCTION, seg_header_cb);
+  curl_easy_setopt(c, CURLOPT_HEADERDATA, s);
+  curl_easy_setopt(c, CURLOPT_WRITEFUNCTION, seg_write_cb);
+  curl_easy_setopt(c, CURLOPT_WRITEDATA, s);
+  curl_easy_setopt(c, CURLOPT_BUFFERSIZE, 256L * 1024L);
+  curl_easy_setopt(c, CURLOPT_LOW_SPEED_LIMIT, 1L);
+  curl_easy_setopt(c, CURLOPT_LOW_SPEED_TIME, 60L);
+  curl_easy_setopt(c, CURLOPT_PRIVATE, s);
+  if (m->r->speed_limit_kbps > 0)
+    curl_easy_setopt(c, CURLOPT_MAX_RECV_SPEED_LARGE, (curl_off_t)m->r->speed_limit_kbps * 1024 / conns);
+  s->checked = 0;
+  s->bad = 0;
+  s->hit_end = 0;
+  s->code = 0;
+  s->m = m;
+  s->c = c;
+  return c;
+}
+
+/* Returns DL_OK etc., or -1 when the server turned out not to support ranges (caller falls back). */
+static int dl_file_multi(dl_req_t *r, const char *part, char *err, size_t errcap) {
+  int conns = r->connections > 8 ? 8 : r->connections;
+  mseg_t *m = calloc(1, sizeof *m);
+  if (!m) {
+    snprintf(err, errcap, "Out of memory");
+    return DL_RETRY;
+  }
+  m->r = r;
+  m->total = r->expected_size;
+  if (r->mega) {
+    if (mega_ctr_init(&m->ctr, r->mega_key, r->mega_nonce) != 0) {
+      free(m);
+      snprintf(err, errcap, "AES init failed");
+      return DL_FATAL;
+    }
+    m->have_ctr = 1;
+  }
+  int resumed = seg_load(m) == 0 && path_exists(part);
+  if (!resumed) seg_plan(m, conns);
+  m->fd = open(part, O_RDWR | O_CREAT | (resumed ? 0 : O_TRUNC), 0666);
+  if (m->fd < 0) {
+    snprintf(err, errcap, "Cannot create %s: %s", part, strerror(errno));
+    if (m->have_ctr) mega_ctr_free(&m->ctr);
+    free(m);
+    return DL_FATAL;
+  }
+  seg_save(m);
+  LOGI("download in %d pieces over up to %d connections%s: %s", m->nseg, conns, resumed ? " (resumed)" : "",
+       r->out_path);
+
+  struct curl_slist *hdrs = NULL;
+  char authh[600];
+  if (r->auth && r->auth[0]) {
+    snprintf(authh, sizeof authh, "Authorization: %s", r->auth);
+    hdrs = curl_slist_append(hdrs, authh);
+  }
+  CURLM *multi = curl_multi_init();
+  int active = 0, result = DL_OK, no_ranges = 0;
+  char last_err[256] = "";
+  int64_t last_tick = now_ms(), last_save = last_tick, last_bytes = -1;
+  double speed = 0;
+
+  for (;;) {
+    /* fill idle connections */
+    while (active < conns && !m->io_error && !no_ranges) {
+      int i = seg_pick(m);
+      if (i < 0) break;
+      CURL *c = seg_easy(m, &m->seg[i], NULL, hdrs, conns);
+      if (!c) break;
+      curl_multi_add_handle(multi, c);
+      active++;
+    }
+    int64_t done = 0, total_left = 0;
+    for (int i = 0; i < m->nseg; i++) {
+      done += m->seg[i].done;
+      total_left += seg_len(&m->seg[i]) - m->seg[i].done;
+    }
+    if (!active) {
+      if (total_left == 0) break;
+      if (no_ranges) {
+        result = -1;
+        break;
+      }
+      snprintf(err, errcap, "%s", last_err[0] ? last_err : "Some pieces could not be downloaded");
+      result = DL_RETRY;
+      break;
+    }
+    if ((r->cancel_flag && *r->cancel_flag)) {
+      result = DL_CANCELLED;
+      break;
+    }
+    if ((r->pause_flag && *r->pause_flag) || g_cf_shutdown) {
+      result = DL_PAUSED;
+      break;
+    }
+    if (m->io_error) {
+      snprintf(err, errcap, "Write failed: %s", strerror(m->io_errno));
+      result = m->io_errno == ENOSPC ? DL_FATAL : DL_RETRY;
+      break;
+    }
+    int running = 0;
+    curl_multi_perform(multi, &running);
+    CURLMsg *msg;
+    int left;
+    while ((msg = curl_multi_info_read(multi, &left))) {
+      if (msg->msg != CURLMSG_DONE) continue;
+      CURL *c = msg->easy_handle;
+      seg_t *s = NULL;
+      curl_easy_getinfo(c, CURLINFO_PRIVATE, (char **)&s);
+      CURLcode cc = msg->data.result;
+      curl_multi_remove_handle(multi, c);
+      curl_easy_cleanup(c);
+      s->c = NULL;
+      active--;
+      if (s->done >= seg_len(s)) continue; /* finished (or stopped at a split point) */
+      if (s->bad) {
+        if (s->code == 200 || (s->code == 206 && s->cr_start >= 0)) {
+          no_ranges = 1; /* the server ignores ranges after all */
+          LOGI("server answered a range with HTTP %ld; falling back to one connection", s->code);
+          break;
+        } else {
+          s->errors = SEG_MAX_ERRORS;
+          snprintf(last_err, sizeof last_err, "The server sent a web page instead of the file");
+        }
+        continue;
+      }
+      s->errors++;
+      if (s->code >= 400)
+        snprintf(last_err, sizeof last_err, "HTTP %ld from server", s->code);
+      else
+        snprintf(last_err, sizeof last_err, "%s", curl_easy_strerror(cc));
+      LOGI("piece %lld-%lld: %s (try %d)", (long long)s->start, (long long)s->end, last_err, s->errors);
+      if (s->code == 403 || s->code == 404 || s->code == 410) s->errors = SEG_MAX_ERRORS; /* link expired */
+    }
+    if (no_ranges) {
+      result = -1;
+      break;
+    }
+    curl_multi_poll(multi, NULL, 0, 200, NULL);
+
+    int64_t t = now_ms();
+    if (t - last_tick >= 500) {
+      if (last_bytes >= 0) {
+        double inst = (double)(done - last_bytes) * 1000.0 / (double)(t - last_tick);
+        speed = speed <= 0 ? inst : speed * 0.7 + inst * 0.3;
+      }
+      last_bytes = done;
+      last_tick = t;
+      if (r->progress) r->progress(r->ctx, done, m->total, speed);
+    }
+    if (t - last_save >= 2000) {
+      seg_save(m);
+      last_save = t;
+    }
+  }
+  /* stop whatever is still running */
+  for (int i = 0; i < m->nseg; i++) {
+    if (m->seg[i].c) {
+      curl_multi_remove_handle(multi, m->seg[i].c);
+      curl_easy_cleanup(m->seg[i].c);
+      m->seg[i].c = NULL;
+    }
+  }
+  curl_multi_cleanup(multi);
+  curl_slist_free_all(hdrs);
+  fsync(m->fd);
+  close(m->fd);
+  int64_t done = 0;
+  for (int i = 0; i < m->nseg; i++) done += m->seg[i].done;
+  if (r->progress) r->progress(r->ctx, done, m->total, 0);
+  char sp[CF_PATH_MAX + 16];
+  seg_state_path(r, sp, sizeof sp);
+  if (result == DL_OK) {
+    unlink(sp);
+    if (rename(part, r->out_path) != 0) {
+      snprintf(err, errcap, "Cannot rename %s: %s", part, strerror(errno));
+      result = DL_FATAL;
+    } else {
+      r->final_size = m->total;
+    }
+  } else if (result == -1) {
+    unlink(sp);
+    unlink(part);
+  } else {
+    seg_save(m);
+  }
+  if (m->have_ctr) mega_ctr_free(&m->ctr);
+  free(m);
+  return result;
+}
+
 dl_result_t dl_file(dl_req_t *r, char *err, size_t errcap) {
   char part[CF_PATH_MAX + 8];
   snprintf(part, sizeof part, "%s.part", r->out_path);
@@ -269,6 +650,22 @@ dl_result_t dl_file(dl_req_t *r, char *err, size_t errcap) {
   if (r->expected_size >= 0 && file_size(r->out_path) == r->expected_size && !path_exists(part)) {
     r->final_size = r->expected_size;
     return DL_OK;
+  }
+
+  /* Parallel pieces: when asked for and the server allows ranges, or to resume an earlier one. */
+  {
+    char sp[CF_PATH_MAX + 16];
+    seg_state_path(r, sp, sizeof sp);
+    int have_state = path_exists(sp);
+    int64_t have_part = path_exists(part) ? file_size(part) : 0;
+    int fresh_ok = r->connections > 1 && r->ranges_ok && r->expected_size >= SEG_MIN_FILE && have_part <= 0;
+    if (r->expected_size > 0 && (have_state || fresh_ok)) {
+      int rc = dl_file_multi(r, part, err, errcap);
+      if (rc != -1) return (dl_result_t)rc;
+      /* fall through: one connection from the start */
+    } else if (have_state) {
+      unlink(sp);
+    }
   }
 
   int fd = open(part, O_RDWR | O_CREAT, 0666);

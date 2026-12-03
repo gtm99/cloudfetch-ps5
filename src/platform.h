@@ -21,6 +21,8 @@ int plat_kstuff_state(char *detail, size_t cap);
  * Returns 0 when the installer accepted the request; *code receives the SCE result. */
 int plat_pkg_install(const char *uri, const char *display_name, uint32_t *code, char *err, size_t errcap);
 int plat_open_browser(const char *url);
+/* Start another copy of this payload from `elf` (it replaces this process). 0 = sent. */
+int plat_restart_with(const char *elf, char *err, size_t errcap);
 const char *plat_firmware(void);
 const char *plat_name(void);
 /* Best-effort IPv4 address of this machine for the start-up toast. */

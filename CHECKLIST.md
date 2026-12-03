@@ -14,7 +14,7 @@ Setup: load your exploit, then kstuff, then ShadowMountPlus as usual.
 
 ## Stage a: web server, UI, plain HTTP
 
-- [ ] A notification appears: "CloudFetch 0.7.0 / Open http://<ip>:9595".
+- [ ] A notification appears: "CloudFetch 0.8.0 / Open http://<ip>:9595".
 - [ ] `http://<ip>:9595` opens from a phone or PC, and the Queue, Settings and Log tabs work.
 - [ ] The PS5 browser opens the UI.
   - Set *Open browser on start* in Settings, then send the ELF again.
@@ -115,3 +115,15 @@ Setup: load your exploit, then kstuff, then ShadowMountPlus as usual.
       keep their progress, and it opens the browser.
 - [ ] Close the app. Downloads keep going.
 - [ ] Before running the exploit chain, open the tile. It says "No ELF loader on port 9021".
+
+## Parallel downloads, phone, updates
+
+- [ ] A large file (over 1 GB) from a direct link downloads faster with *Connections per download* set to 4
+      than set to 1. Compare the speeds shown.
+- [ ] Pause a 4-connection download and resume it. It continues from the same percentage.
+- [ ] Open `http://<ps5-ip>:9595/send` on your phone and send a link. It appears in the queue, and the PS5
+      shows "1 download added from your phone or PC".
+- [ ] Android: set up the HTTP Shortcuts share entry (see README). **Share → Send to PS5** from Chrome adds the link.
+- [ ] Settings → Updates shows "This is CloudFetch 0.8.0", and **Check for updates** reports up to date.
+- [ ] When a newer release exists: **Update now**. The page reconnects to the new version, the queue is still
+      there, and the home-screen app has the new ELF.

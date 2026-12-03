@@ -11,5 +11,7 @@ void pipeline_run(job_t *j);
 int is_pkg_name(const char *name);
 int is_image_name(const char *name);
 int is_elf_name(const char *name);
+/* Send an ELF to the loader on 127.0.0.1:9021. */
+int send_to_elfldr(const char *path, char *err, size_t errcap);
 
 #endif

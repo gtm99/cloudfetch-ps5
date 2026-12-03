@@ -58,6 +58,7 @@ ENV.update({
     "CF_TEST_GDRIVE_BASE": MOCK + "/gdrive",
     "CF_TEST_ONEDRIVE_BASE": MOCK + "/onedrive",
     "CF_TEST_MEGA_API": MOCK + "/mega",
+    "CF_TEST_UPDATE_API": MOCK + "/lists/no-release.json",  # 404: tests never reach GitHub
 })
 
 results = []
@@ -269,6 +270,52 @@ def _():
     ranges = [r["range"] for r in mock_state()["requests"] if r["path"].startswith("/files/slow.bin") and r["range"]]
     assert any(r != "bytes=0-0" and not r.startswith("bytes=0-") for r in ranges), ranges
     assert md5(os.path.join(DOWNLOADS, "slow.bin")) == md5(os.path.join(FILES, "slow.bin"))
+
+
+@test("parallel pieces: faster, correct, several ranges")
+def _():
+    make_file(os.path.join(FILES, "multi.bin"), 40_000_000, seed=7)
+    t0 = time.time()
+    jid = add(MOCK + "/files/multi.bin?throttle=8000")[0]  # 8 MB/s per connection
+    j = wait_job(jid, timeout=60)
+    took = time.time() - t0
+    assert j["state"] == "done", j
+    assert md5(os.path.join(DOWNLOADS, "multi.bin")) == md5(os.path.join(FILES, "multi.bin"))
+    ranges = {r["range"] for r in mock_state()["requests"] if r["path"].startswith("/files/multi.bin") and r["range"] and r["range"] != "bytes=0-0"}
+    assert len(ranges) >= 4, ranges
+    assert took < 4.0, took  # one connection would need 5 s
+    assert not os.path.exists(os.path.join(DOWNLOADS, "multi.bin.part.seg"))
+
+
+@test("parallel pieces: pause, restart and resume every piece")
+def _():
+    make_file(os.path.join(FILES, "multip.bin"), 40_000_000, seed=8)
+    jid = add(MOCK + "/files/multip.bin?throttle=2000")[0]
+    wait_job(jid, ("downloading",), 20)
+    time.sleep(2.5)
+    api("POST", "/api/jobs/%d/pause" % jid)
+    j = wait_job(jid, ("paused",), 20)
+    assert 0 < j["bytes_done"] < 40_000_000, j
+    assert os.path.exists(os.path.join(DOWNLOADS, "multip.bin.part.seg"))
+    stop_app()
+    start_app()
+    n0 = len(mock_state()["requests"])
+    api("POST", "/api/jobs/%d/resume" % jid)
+    j = wait_job(jid, timeout=90)
+    assert j["state"] == "done", j
+    assert md5(os.path.join(DOWNLOADS, "multip.bin")) == md5(os.path.join(FILES, "multip.bin"))
+    later = [r["range"] for r in mock_state()["requests"][n0:] if r["path"].startswith("/files/multip.bin") and r["range"]]
+    starts = [int(r[6:].split("-")[0]) for r in later if r != "bytes=0-0"]
+    assert starts and all(st % 10_000_000 != 0 for st in starts), later  # no piece started over
+
+
+@test("parallel pieces: server that ignores Range falls back")
+def _():
+    make_file(os.path.join(FILES, "multin.bin"), 34_000_000, seed=9)
+    jid = add(MOCK + "/files/multin.bin?norange=1")[0]
+    j = wait_job(jid, timeout=60)
+    assert j["state"] == "done", j
+    assert md5(os.path.join(DOWNLOADS, "multin.bin")) == md5(os.path.join(FILES, "multin.bin"))
 
 
 @test("server ignoring Range restarts cleanly")
@@ -770,6 +817,26 @@ def _():
     assert api("GET", "/api/ping")[0] == 200
 
 
+@test("send page and shared text from a phone")
+def _():
+    st, raw, _ = http("GET", APP + "/send")
+    assert st == 200 and b"Send to PS5" in raw
+    make_file(os.path.join(FILES, "shared.bin"), 200_000)
+    # what an Android share menu passes on: some words around the link
+    body = {"text": "Look at this file " + MOCK + "/files/shared.bin via my app"}
+    u = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    u.connect(("192.0.2.1", 9))
+    lan_ip = u.getsockname()[0]
+    u.close()
+    st, raw, _ = http("POST", APP.replace("127.0.0.1", lan_ip) + "/api/jobs", body)
+    d = json.loads(raw)
+    assert st == 200 and d["ok"], d
+    j = wait_job(d["ids"][0])
+    assert j["state"] == "done", j
+    st, raw, _ = http("GET", APP + "/api/log")
+    assert "added from your phone" in raw.decode()
+
+
 @test("home-screen app: ping identifies us, open-browser from loopback")
 def _():
     st, d = api("GET", "/api/ping")
@@ -780,6 +847,97 @@ def _():
     assert st == 200, (st, d)
     st, raw, _ = http("GET", APP + "/api/log")
     assert "open http://127.0.0.1:%d/ in a browser" % APP_PORT in raw.decode()
+
+
+def sha256_of(path):
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        for chunk in iter(lambda: f.read(65536), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def write_release(tag, elf_bytes, app_files, bad_digest=False):
+    elf = os.path.join(FILES, "rel-%s.elf" % tag)
+    with open(elf, "wb") as f:
+        f.write(elf_bytes)
+    src = os.path.join(WORK, "rel-" + tag)
+    shutil.rmtree(src, ignore_errors=True)
+    for rel, data in app_files.items():
+        path = os.path.join(src, "PPSA99595", rel)
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "wb") as f:
+            f.write(data)
+    zipf = os.path.join(FILES, "rel-%s.zip" % tag)
+    if os.path.exists(zipf):
+        os.unlink(zipf)
+    zip_tree(zipf, src, "PPSA99595")
+    rel = {"tag_name": tag, "body": "Notes for " + tag, "assets": [
+        {"name": "cloudfetch.elf", "browser_download_url": MOCK + "/files/rel-%s.elf" % tag,
+         "size": os.path.getsize(elf), "digest": "sha256:" + ("0" * 64 if bad_digest else sha256_of(elf))},
+        {"name": "PPSA99595.zip", "browser_download_url": MOCK + "/files/rel-%s.zip" % tag,
+         "size": os.path.getsize(zipf), "digest": "sha256:" + sha256_of(zipf)}]}
+    with open(os.path.join(MOCK_ROOT, "lists", "rel-%s.json" % tag), "w") as f:
+        json.dump(rel, f)
+    return MOCK + "/lists/rel-%s.json" % tag
+
+
+def wait_update(states, timeout=30):
+    t0 = time.time()
+    while time.time() - t0 < timeout:
+        st, d = api("GET", "/api/update")
+        if d.get("state") in states:
+            return d
+        time.sleep(0.3)
+    raise AssertionError("update state %s, wanted %s" % (d, states))
+
+
+@test("auto-update installs a newer release and refreshes the app")
+def _():
+    app = FAKE + "/data/homebrew/PPSA99595"
+    os.makedirs(app + "/assets", exist_ok=True)
+    with open(app + "/eboot.bin", "wb") as f:
+        f.write(b"old eboot")
+    os.makedirs(FAKE + "/data/OnionHEN/payloads", exist_ok=True)
+    with open(FAKE + "/data/OnionHEN/payloads/cloudfetch.elf", "wb") as f:
+        f.write(b"\x7fELF old")
+    new_elf = b"\x7fELF" + os.urandom(300_000)
+    url = write_release("v99.0.0", new_elf, {"eboot.bin": b"new eboot", "assets/cloudfetch.elf": new_elf,
+                                              "sce_sys/param.json": b"{}"})
+    stop_app()
+    start_app({"CF_TEST_UPDATE_API": url, "CF_TEST_UPDATE_DELAY": "1"})
+    d = wait_update(("restarting", "error"))
+    assert d["state"] == "restarting" and d["latest"] == "v99.0.0", d
+    time.sleep(0.5)
+    st, raw, _ = http("GET", APP + "/api/log")
+    assert "would restart with" in raw.decode()
+    assert open(app + "/eboot.bin", "rb").read() == b"new eboot"
+    assert open(app + "/assets/cloudfetch.elf", "rb").read() == new_elf
+    assert open(FAKE + "/data/OnionHEN/payloads/cloudfetch.elf", "rb").read() == new_elf
+    assert open(os.path.join(DATA, "cloudfetch.elf"), "rb").read() == new_elf
+    stop_app()
+    start_app()
+
+
+@test("update with a bad checksum is refused; older release is ignored")
+def _():
+    url = write_release("v98.0.0", b"\x7fELF" + os.urandom(1000), {"eboot.bin": b"x"}, bad_digest=True)
+    stop_app()
+    start_app({"CF_TEST_UPDATE_API": url})
+    api("POST", "/api/update/check")
+    d = wait_update(("available", "error"))
+    assert d["available"], d
+    api("POST", "/api/update/apply")
+    d = wait_update(("error", "restarting"))
+    assert d["state"] == "error" and "checksum" in d["error"], d
+    url = write_release("v0.0.1", b"\x7fELF", {"eboot.bin": b"x"})
+    stop_app()
+    start_app({"CF_TEST_UPDATE_API": url})
+    api("POST", "/api/update/check")
+    d = wait_update(("up_to_date", "error"))
+    assert d["state"] == "up_to_date" and not d["available"], d
+    stop_app()
+    start_app()
 
 
 @test("shutdown button")

@@ -262,3 +262,7 @@ int plat_open_browser(const char *url) {
   }
   return sceSystemServiceLaunchWebBrowser(url, 0);
 }
+
+/* ------------------------------------------------------------------ self-update restart */
+#include "pipeline.h"
+int plat_restart_with(const char *elf, char *err, size_t errcap) { return send_to_elfldr(elf, err, errcap); }

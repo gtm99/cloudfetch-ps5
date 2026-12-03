@@ -69,7 +69,7 @@
       $('page' + pages[i]).className = pages[i] === name ? '' : 'hidden';
       $('tab' + pages[i]).className = 'btn tab' + (pages[i] === name ? ' active' : '');
     }
-    if (name === 'Settings') loadSettings();
+    if (name === 'Settings') { loadSettings(); loadUpdate(); }
     if (name === 'Log') loadLog();
   }
   $('tabQueue').onclick = function () { tab('Queue'); };
@@ -275,6 +275,7 @@
       $('sPin').value = '';
       $('sPin').placeholder = d.pin_set ? 'set (leave empty to keep)' : 'no PIN';
       $('sParallel').value = String(d.max_parallel);
+      $('sConns').value = String(d.connections);
       $('sRetries').value = d.max_retries;
       $('sSpeed').value = d.speed_limit_kbps;
       $('sDest').value = d.default_dest;
@@ -287,6 +288,7 @@
       $('sChmod').checked = d.chmod_internal;
       $('sBrowser').checked = d.open_browser;
       $('sKeep').checked = d.keep_partial_on_cancel;
+      $('sAutoUpd').checked = d.auto_update;
       $('sPin').setAttribute('data-was-set', d.pin_set ? '1' : '0');
     });
   }
@@ -295,6 +297,7 @@
     var o = {
       port: parseInt($('sPort').value, 10),
       max_parallel: parseInt($('sParallel').value, 10),
+      connections: parseInt($('sConns').value, 10),
       max_retries: parseInt($('sRetries').value, 10),
       speed_limit_kbps: parseInt($('sSpeed').value, 10) || 0,
       default_dest: $('sDest').value,
@@ -306,7 +309,8 @@
       smp_rescan: $('sRescan').checked,
       chmod_internal: $('sChmod').checked,
       open_browser: $('sBrowser').checked,
-      keep_partial_on_cancel: $('sKeep').checked
+      keep_partial_on_cancel: $('sKeep').checked,
+      auto_update: $('sAutoUpd').checked
     };
     var pin = $('sPin').value;
     if (pin) o.pin = pin === '-' ? '' : pin;
@@ -316,6 +320,40 @@
       else msg($('setMsg'), (d && d.error) || 'Error', false);
     });
   };
+
+  /* ---------------------------------------------------------- updates */
+  var updTimer = null;
+  function loadUpdate() {
+    api('GET', '/api/update', null, function (st, d) {
+      if (st !== 200 || !d) return;
+      var t = 'This is CloudFetch ' + d.current + '. ';
+      if (d.state === 'checking') t += 'Checking for updates...';
+      else if (d.state === 'updating' || d.state === 'restarting') t += (d.step || 'Updating') + '...';
+      else if (d.available) t += 'Version ' + d.latest + ' is available.';
+      else if (d.latest) t += 'It is up to date.';
+      else t += 'Not checked yet.';
+      $('updInfo').textContent = t;
+      $('updApply').className = d.available && d.state !== 'updating' && d.state !== 'restarting' ? 'btn primary big' : 'btn primary big hidden';
+      if (d.error) msg($('updMsg'), d.error, false);
+      var busy = d.state === 'checking' || d.state === 'updating' || d.state === 'restarting';
+      if (busy && !updTimer) updTimer = setInterval(loadUpdate, 1500);
+      if (!busy && updTimer) { clearInterval(updTimer); updTimer = null; }
+    });
+  }
+  $('updCheck').onclick = function () {
+    $('updMsg').className = 'msg';
+    api('POST', '/api/update/check', {}, function () { setTimeout(loadUpdate, 300); });
+  };
+  $('updApply').onclick = function () {
+    if (!window.confirm('Update now? Running downloads pause for a moment and then continue.')) return;
+    api('POST', '/api/update/apply', {}, function () {
+      msg($('updMsg'), 'Updating. This page reconnects when the new version is running.', true);
+      setTimeout(loadUpdate, 300);
+    });
+  };
+  api('GET', '/api/status', null, function (st, d) {
+    if (st === 200 && d && d.ip) $('sendUrl').textContent = 'http://' + d.ip + ':' + d.port + '/send';
+  });
 
   $('rescanBtn').onclick = function () {
     api('POST', '/api/smp/rescan', {}, function (st, d) {

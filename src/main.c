@@ -7,6 +7,7 @@
 #include "platform.h"
 #include "queue.h"
 #include "serve.h"
+#include "update.h"
 #include "util.h"
 
 #include <signal.h>
@@ -87,6 +88,7 @@ int main(int argc, char **argv) {
     return 1;
   }
   worker_start(g_cfg.max_parallel);
+  update_start();
 
   char ip[64];
   plat_local_ip(ip, sizeof ip);

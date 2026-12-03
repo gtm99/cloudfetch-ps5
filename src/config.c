@@ -51,6 +51,8 @@ void config_defaults(cf_config_t *c) {
   memset(c, 0, sizeof *c);
   c->port = CF_DEFAULT_PORT;
   c->max_parallel = 2;
+  c->connections = 4;
+  c->auto_update = 1;
   c->max_retries = 10;
   c->notify_done = 1;
   c->notify_errors = 1;
@@ -91,6 +93,8 @@ static int apply_json(cf_config_t *c, cJSON *o, char *err, size_t errcap) {
   cf_config_t n = *c;
   get_int(o, "port", &n.port, 1, 65535);
   get_int(o, "max_parallel", &n.max_parallel, 1, 4);
+  get_int(o, "connections", &n.connections, 1, 8);
+  get_int(o, "auto_update", &n.auto_update, 0, 1);
   get_int(o, "max_retries", &n.max_retries, 0, 100);
   get_int(o, "speed_limit_kbps", &n.speed_limit_kbps, 0, 10000000);
   get_int(o, "notify_done", &n.notify_done, 0, 1);
@@ -149,6 +153,8 @@ char *config_to_json(int include_secret) {
   if (include_secret) cJSON_AddStringToObject(o, "pin", g_cfg.pin);
   cJSON_AddBoolToObject(o, "pin_set", g_cfg.pin[0] != 0);
   cJSON_AddNumberToObject(o, "max_parallel", g_cfg.max_parallel);
+  cJSON_AddNumberToObject(o, "connections", g_cfg.connections);
+  cJSON_AddBoolToObject(o, "auto_update", g_cfg.auto_update);
   cJSON_AddNumberToObject(o, "max_retries", g_cfg.max_retries);
   cJSON_AddNumberToObject(o, "speed_limit_kbps", g_cfg.speed_limit_kbps);
   cJSON_AddBoolToObject(o, "notify_done", g_cfg.notify_done);

@@ -408,7 +408,7 @@ static int do_extract(job_t *j, int idx, char *out_dir, size_t cap) {
   return extract_path(j, first, out_dir, cap);
 }
 
-static int send_to_elfldr(const char *path, char *err, size_t errcap) {
+int send_to_elfldr(const char *path, char *err, size_t errcap) {
   int fd = open(path, O_RDONLY);
   if (fd < 0) {
     snprintf(err, errcap, "Cannot open %s", path);
@@ -1001,6 +1001,8 @@ void pipeline_run(job_t *j) {
       r.out_path = out;
       r.expected_size = f->size;
       r.speed_limit_kbps = g_cfg.speed_limit_kbps;
+      r.connections = g_cfg.connections;
+      r.ranges_ok = res.accept_ranges;
       r.allow_html = str_endswith_ci(f->relpath, ".html") || str_endswith_ci(f->relpath, ".htm");
       r.mega = res.mega;
       memcpy(r.mega_key, res.key, 16);

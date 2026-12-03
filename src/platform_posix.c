@@ -81,3 +81,10 @@ int plat_open_browser(const char *url) {
   LOGI("[posix] open %s in a browser", url);
   return 0;
 }
+
+int plat_restart_with(const char *elf, char *err, size_t errcap) {
+  CF_UNUSED(err);
+  CF_UNUSED(errcap);
+  LOGI("[posix] would restart with %s", elf);
+  return 0;
+}
