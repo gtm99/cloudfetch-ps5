@@ -354,10 +354,8 @@ static void on_extract_progress(void *ctx, double pct, int64_t bytes_out) {
   x->j->extract_pct = pct;
 }
 
-static int do_extract(job_t *j, int idx, char *out_dir, size_t cap) {
-  job_file_t *f = &j->files[idx];
-  char first[CF_PATH_MAX], err[512] = "";
-  file_path_of(j, f, first, sizeof first);
+static int extract_path(job_t *j, const char *first, char *out_dir, size_t cap) {
+  char err[512] = "";
   char **vols = NULL;
   int nv = archive_collect_volumes(first, &vols, err, sizeof err);
   if (nv <= 0) {
@@ -402,6 +400,12 @@ static int do_extract(job_t *j, int idx, char *out_dir, size_t cap) {
   }
   archive_free_volumes(vols, nv);
   return 0;
+}
+
+static int do_extract(job_t *j, int idx, char *out_dir, size_t cap) {
+  char first[CF_PATH_MAX];
+  file_path_of(j, &j->files[idx], first, sizeof first);
+  return extract_path(j, first, out_dir, cap);
 }
 
 static int send_to_elfldr(const char *path, char *err, size_t errcap) {
@@ -482,6 +486,219 @@ static void fix_perms(job_t *j, const char *path) {
   }
 }
 
+/* ---------------------------------------------------------------- scan of extracted files
+ * Archives often wrap the game in extra folders ("Game Name/PPSA12345/...") or carry a .pkg, an
+ * image or another archive. ShadowMountPlus only looks one level below a scan folder, so anything
+ * nested deeper is moved up to the scan folder, packages are installed, and inner archives are
+ * extracted (one level). */
+#define SCAN_MAX 64
+#define SCAN_DEPTH 6
+
+typedef struct {
+  char (*games)[CF_PATH_MAX];
+  char (*pkgs)[CF_PATH_MAX];
+  char (*images)[CF_PATH_MAX];
+  char (*archives)[CF_PATH_MAX];
+  int ng, np, ni, na;
+} scan_found_t;
+
+static void scan_walk(const char *dir, int depth, scan_found_t *f) {
+  char tmp[CF_PATH_MAX];
+  if (find_param(dir, tmp, sizeof tmp)) {
+    if (f->ng < SCAN_MAX) strlcpy_cf(f->games[f->ng++], dir, CF_PATH_MAX);
+    return; /* everything inside a game folder belongs to the game */
+  }
+  DIR *d = opendir(dir);
+  if (!d) return;
+  struct dirent *e;
+  char child[CF_PATH_MAX];
+  while ((e = readdir(d))) {
+    if (e->d_name[0] == '.' || !strcmp(e->d_name, "__MACOSX")) continue;
+    path_join(child, sizeof child, dir, e->d_name);
+    if (is_dir(child)) {
+      if (depth < SCAN_DEPTH) scan_walk(child, depth + 1, f);
+      continue;
+    }
+    if (!is_regular(child)) continue;
+    archive_info_t ai;
+    archive_classify(e->d_name, &ai);
+    if (is_pkg_name(e->d_name)) {
+      if (f->np < SCAN_MAX) strlcpy_cf(f->pkgs[f->np++], child, CF_PATH_MAX);
+    } else if (is_image_name(e->d_name)) {
+      if (f->ni < SCAN_MAX) strlcpy_cf(f->images[f->ni++], child, CF_PATH_MAX);
+    } else if (ai.kind != AK_NONE && ai.is_first && !ai.spanned_zip) {
+      if (f->na < SCAN_MAX) strlcpy_cf(f->archives[f->na++], child, CF_PATH_MAX);
+    }
+  }
+  closedir(d);
+}
+
+static int scan_alloc(scan_found_t *f) {
+  memset(f, 0, sizeof *f);
+  f->games = calloc(SCAN_MAX, CF_PATH_MAX);
+  f->pkgs = calloc(SCAN_MAX, CF_PATH_MAX);
+  f->images = calloc(SCAN_MAX, CF_PATH_MAX);
+  f->archives = calloc(SCAN_MAX, CF_PATH_MAX);
+  return (f->games && f->pkgs && f->images && f->archives) ? 0 : -1;
+}
+
+static void scan_free(scan_found_t *f) {
+  free(f->games);
+  free(f->pkgs);
+  free(f->images);
+  free(f->archives);
+}
+
+static int cmp_path(const void *a, const void *b) { return strcmp((const char *)a, (const char *)b); }
+
+/* Remove folders under `dir` (and dir itself) that hold nothing but empty folders. */
+static int prune_empty(const char *dir) {
+  DIR *d = opendir(dir);
+  if (!d) return 0;
+  struct dirent *e;
+  char child[CF_PATH_MAX];
+  int left = 0;
+  while ((e = readdir(d))) {
+    if (!strcmp(e->d_name, ".") || !strcmp(e->d_name, "..")) continue;
+    path_join(child, sizeof child, dir, e->d_name);
+    if (is_dir(child) && prune_empty(child)) continue;
+    left++;
+  }
+  closedir(d);
+  return left == 0 && rmdir(dir) == 0;
+}
+
+/* Move `src` (a game folder or an image) to <root>/<name> unless it already sits there. */
+static int move_to_root(job_t *j, const char *src, const char *root, char *final, size_t cap) {
+  char parent[CF_PATH_MAX], target[CF_PATH_MAX];
+  strlcpy_cf(final, src, cap);
+  path_dirname(src, parent, sizeof parent);
+  if (!strcmp(parent, root)) return 0;
+  path_join(target, sizeof target, root, path_basename(src));
+  if (path_exists(target)) {
+    add_note(j, "%s already exists in %s, so the new copy was left in %s", path_basename(src), root, parent);
+    return -1;
+  }
+  if (rename(src, target) != 0 && (is_dir(src) || move_file(src, target) != 0)) {
+    add_note(j, "Could not move %s to %s: %s", path_basename(src), root, strerror(errno));
+    return -1;
+  }
+  LOGI("job %d: moved %s -> %s", j->id, src, target);
+  strlcpy_cf(final, target, cap);
+  return 1;
+}
+
+/* Returns 0, -1 if the job failed (fail() was called), or 1 if cancelled. */
+static int scan_extracted(job_t *j, const char *out) {
+  scan_found_t f;
+  if (scan_alloc(&f) != 0) {
+    scan_free(&f);
+    return 0;
+  }
+  scan_walk(out, 0, &f);
+
+  /* Archives inside the archive: extract them where they are (one level only). */
+  if (f.na && j->extract) {
+    qsort(f.archives, (size_t)f.na, CF_PATH_MAX, cmp_path);
+    for (int i = 0; i < f.na; i++) {
+      char inner[CF_PATH_MAX];
+      add_note(j, "Found %s inside; extracting it too", path_basename(f.archives[i]));
+      int rc = extract_path(j, f.archives[i], inner, sizeof inner);
+      if (rc) {
+        scan_free(&f);
+        return rc;
+      }
+    }
+    int keep_na = f.na;
+    f.ng = f.np = f.ni = f.na = 0;
+    scan_walk(out, 0, &f);
+    f.na = 0; /* no second level */
+    if (j->delete_archive) {
+      /* extract_path already deleted the inner volumes */
+    } else if (keep_na) {
+      add_note(j, "The inner archive%s kept; turn on \"delete archive\" to remove %s", keep_na > 1 ? "s were" : " was",
+               keep_na > 1 ? "them" : "it");
+    }
+  } else if (f.na) {
+    add_note(j, "Found %d archive%s inside; extraction is off", f.na, f.na > 1 ? "s" : "");
+  }
+
+  /* Nested games and images go up to the folder the user picked (the job's destination). */
+  char root[CF_PATH_MAX];
+  strlcpy_cf(root, j->dest, sizeof root);
+  size_t rl = strlen(root);
+  while (rl > 1 && root[rl - 1] == '/') root[--rl] = 0;
+  int have_root = is_dir(root) && strncmp(out, root, rl) == 0 && out[rl] == '/';
+  int moved = 0;
+  char final[CF_PATH_MAX];
+
+  /* Game folders */
+  qsort(f.games, (size_t)f.ng, CF_PATH_MAX, cmp_path);
+  for (int i = 0; i < f.ng; i++) {
+    strlcpy_cf(final, f.games[i], sizeof final);
+    if (have_root && move_to_root(j, f.games[i], root, final, sizeof final) == 1) {
+      add_note(j, "Moved game folder %s up to %s so ShadowMountPlus finds it", path_basename(final), root);
+      moved++;
+    }
+    fix_perms(j, final);
+    strlcpy_cf(f.games[i], final, CF_PATH_MAX);
+  }
+  if (f.ng == 1 || (f.ng > 1 && moved && have_root)) {
+    queue_lock();
+    strlcpy_cf(j->result_path, f.ng == 1 ? f.games[0] : root, sizeof j->result_path);
+    queue_unlock();
+  }
+  if (f.ng)
+    add_note(j, f.ng == 1 ? "Game folder OK (sce_sys/param.json found)" : "%d game folders found (sce_sys/param.json)",
+             f.ng);
+
+  /* Disk images */
+  qsort(f.images, (size_t)f.ni, CF_PATH_MAX, cmp_path);
+  for (int i = 0; i < f.ni; i++) {
+    strlcpy_cf(final, f.images[i], sizeof final);
+    if (have_root && move_to_root(j, f.images[i], root, final, sizeof final) == 1) moved++;
+    fix_perms(j, final);
+    add_note(j, "Disk image %s is in %s", path_basename(final), have_root ? root : "the extracted folder");
+    if (storage_is_internal(final))
+      add_note(j, "%s is on internal storage. ShadowMountPlus warns that mounting images there can corrupt data; "
+                  "an external drive is safer.", path_basename(final));
+    if (f.ni == 1 && !f.ng) {
+      queue_lock();
+      strlcpy_cf(j->result_path, final, sizeof j->result_path);
+      queue_unlock();
+    }
+  }
+  if (moved) prune_empty(out);
+
+  if (f.ng || f.ni) {
+    char smp_root[CF_PATH_MAX];
+    if (have_root && storage_smp_root(root, smp_root, sizeof smp_root) == 0 && strcmp(smp_root, root) != 0)
+      add_note(j, "ShadowMountPlus only looks one folder deep by default (%s/<game>). If the game does not show up, "
+                  "pick %s itself as the destination, or set scan_depth=2 in its config.ini.", smp_root, smp_root);
+    maybe_rescan(j, f.ng ? f.games[0] : root);
+  } else if (!f.np) {
+    add_note(j, "No game found in the extracted files (no sce_sys/param.json, .pkg or disk image)");
+  }
+
+  /* Packages: base game first, then updates and DLC (sorted by name, which puts them together). */
+  if (f.np && !j->install) {
+    add_note(j, "Found %d .pkg file%s; install is off for this download", f.np, f.np > 1 ? "s" : "");
+  } else if (f.np) {
+    qsort(f.pkgs, (size_t)f.np, CF_PATH_MAX, cmp_path);
+    for (int i = 0; i < f.np; i++) {
+      char url[CF_URL_MAX];
+      add_note(j, "Installing %s from the extracted files", path_basename(f.pkgs[i]));
+      serve_register_file(f.pkgs[i], url, sizeof url);
+      if (install_pkg(j, url, path_basename(f.pkgs[i])) != 0) {
+        scan_free(&f);
+        return -1;
+      }
+    }
+  }
+  scan_free(&f);
+  return 0;
+}
+
 static int post_process(job_t *j) {
   int did_extract = 0;
   /* 1) archives */
@@ -505,14 +722,8 @@ static int post_process(job_t *j) {
       strlcpy_cf(j->result_path, out, sizeof j->result_path);
       queue_unlock();
       fix_perms(j, out);
-      int games = check_game_folders(j, out);
-      if (games) {
-        add_note(j, "Game folder OK (sce_sys/param.json found)");
-        maybe_rescan(j, out);
-      } else {
-        add_note(j, "No sce_sys/param.json found in the extracted files; ShadowMountPlus will not list this as a game");
-      }
-      /* Images inside archives */
+      rc = scan_extracted(j, out);
+      if (rc) return rc;
       if (g_cfg.notify_done) plat_notify(APP_NAME ": extracted\n%s", path_basename(out));
     }
   }

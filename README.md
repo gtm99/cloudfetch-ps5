@@ -55,6 +55,13 @@ elfldr supports.
 - If the archive holds a single top folder, it is placed directly in the destination. If it holds loose files,
   they go into a folder named after the archive.
 - Optionally deletes the archive afterwards.
+- After extracting, the files are scanned up to six folders deep:
+  - Game folders (with `sce_sys/param.json`) wrapped in extra folders are moved up into the destination
+    folder, because ShadowMountPlus only looks one level below a scan folder by default.
+  - Disk images are moved up the same way.
+  - `.pkg` files are installed (base game first, then updates), when install is on.
+  - An archive inside the archive is extracted too (one level).
+  - Folders left empty are removed. Readme and nfo files stay where they were.
 
 **Install**
 - `.pkg`: installed with `sceAppInstUtilInstallByPackage`.
@@ -147,7 +154,7 @@ mbedTLS 3.6.4, curl 8.11.1 and libarchive 3.8.1.
 ```sh
 sudo apt install libcurl4-openssl-dev libarchive-dev libmbedtls-dev zip p7zip-full python3
 make -f Makefile.posix
-make -f Makefile.posix test          # 39 end-to-end tests with mocked cloud services
+make -f Makefile.posix test          # 45 end-to-end tests with mocked cloud services
 ./cloudfetch-posix -p 9595 -d ./data # then open http://localhost:9595
 ```
 
@@ -171,7 +178,7 @@ nc -N 192.168.1.50 9021 < cloudfetch.elf           # OpenBSD netcat (macOS: nc 1
 
 Payload Manager, ps5upload's payload sender and etaHEN's payload menu also work.
 
-You get a PS5 notification: **"CloudFetch 0.5.0 / Open http://192.168.1.50:9595"**.
+You get a PS5 notification: **"CloudFetch 0.6.0 / Open http://192.168.1.50:9595"**.
 - If *Open browser on start* is on, the PS5 browser opens at that page. It is off by default.
 - From a phone or PC, open the address shown.
 
@@ -306,7 +313,7 @@ CloudFetch uses its own setting, which defaults to 10101.
 
 ## Limitations and untested parts
 
-The Linux build passes all 39 end-to-end tests. They cover the download engine, resume, each cloud handler
+The Linux build passes all 45 end-to-end tests. They cover the download engine, resume, each cloud handler
 (mocked), all archive formats, lists, the kstuff and install paths (faked), the proxy, the PIN, ports, single
 instance and shutdown. The PS5 build compiles and links with the SDK.
 

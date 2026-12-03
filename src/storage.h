@@ -13,5 +13,6 @@ char *storage_destinations_json(void);
 int storage_is_internal(const char *path);
 /* 1 if path is inside a folder ShadowMountPlus scans by default (or one of its custom roots). */
 int storage_is_smp_scanned(const char *path);
+int storage_smp_root(const char *path, char *out, size_t cap);
 
 #endif

@@ -45,6 +45,27 @@ int storage_is_smp_scanned(const char *path) {
   return 0;
 }
 
+/* The ShadowMountPlus scan folder that `path` sits in (deepest match), with the storage prefix.
+ * SMP's default scan_depth=1 only looks at <scan folder>/<game>/, so things must sit right below it. */
+int storage_smp_root(const char *path, char *out, size_t cap) {
+  const char *p = strip_prefix(path);
+  char best[CF_PATH_MAX] = "";
+  const char *subs[] = {"", "/homebrew", "/etaHEN/games"};
+  char r[64];
+  if (under(p, "/data/homebrew")) strlcpy_cf(best, "/data/homebrew", sizeof best);
+  if (under(p, "/data/etaHEN/games")) strlcpy_cf(best, "/data/etaHEN/games", sizeof best);
+  for (int i = 0; i < 10; i++) {
+    for (size_t k = 0; k < 3; k++) {
+      if (i < 8) snprintf(r, sizeof r, "/mnt/usb%d%s", i, subs[k]);
+      else snprintf(r, sizeof r, "/mnt/ext%d%s", i - 8, subs[k]);
+      if (under(p, r) && strlen(r) > strlen(best)) strlcpy_cf(best, r, sizeof best);
+    }
+  }
+  if (!best[0]) return -1;
+  storage_path(out, cap, best);
+  return 0;
+}
+
 static int root_connected(const char *console_root) {
   char p[CF_PATH_MAX];
   storage_path(p, sizeof p, console_root);

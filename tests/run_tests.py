@@ -616,6 +616,87 @@ def _():
     assert st == 200 and len(body) == 2_500_000
 
 
+def zip_tree(zip_path, base_dir, *members):
+    cwd = os.getcwd()
+    os.chdir(base_dir)
+    subprocess.run(["zip", "-r", "-q", zip_path] + list(members), check=True, stdout=subprocess.DEVNULL)
+    os.chdir(cwd)
+
+
+@test("game nested in extra folders is moved up for ShadowMountPlus")
+def _():
+    src = os.path.join(WORK, "nestsrc")
+    make_game(os.path.join(src, "My Game [EU]", "files"), "PPSA55555", big=300_000)
+    with open(os.path.join(src, "My Game [EU]", "readme.txt"), "w") as f:
+        f.write("hi")
+    zip_tree(FILES + "/nested.zip", src, "My Game [EU]")
+    scans0 = mock_state()["smp_scans"]
+    jid = add(MOCK + "/files/nested.zip", dest=FAKE + "/data/homebrew")[0]
+    j = wait_job(jid)
+    assert j["state"] == "done", j
+    game = FAKE + "/data/homebrew/PPSA55555"
+    assert os.path.exists(game + "/sce_sys/param.json"), (j, os.listdir(FAKE + "/data/homebrew"))
+    assert "Moved game folder PPSA55555" in j["note"], j["note"]
+    assert j["result_path"] == game, j
+    assert mock_state()["smp_scans"] > scans0
+    # the leftover readme keeps the wrapper folder; the emptied "files" folder is gone
+    assert not os.path.exists(FAKE + "/data/homebrew/My Game [EU]/files")
+    assert os.path.exists(FAKE + "/data/homebrew/My Game [EU]/readme.txt")  # wrapper keeps the readme
+
+
+@test("pkg inside an archive is installed")
+def _():
+    stop_app()
+    start_app({"CF_FAKE_KSTUFF": "active", "CF_FAKE_INSTALL": "ok"})
+    src = os.path.join(WORK, "pkgsrc")
+    os.makedirs(os.path.join(src, "Release", "Update"), exist_ok=True)
+    make_file(os.path.join(src, "Release", "PPSA66666-base.pkg"), 150_000)
+    make_file(os.path.join(src, "Release", "Update", "PPSA66666-patch.pkg"), 100_000)
+    zip_tree(FILES + "/pkgs.zip", src, "Release")
+    jid = add(MOCK + "/files/pkgs.zip", dest=FAKE + "/data/pkgx")[0]
+    j = wait_job(jid)
+    assert j["state"] == "done", j
+    assert "Installing PPSA66666-base.pkg" in j["note"] and "Installing PPSA66666-patch.pkg" in j["note"], j["note"]
+    assert j["note"].index("base.pkg") < j["note"].index("patch.pkg")
+    st, raw, _ = http("GET", APP + "/api/log")
+    assert raw.decode().count("would install") >= 2
+
+
+@test("pkg inside an archive respects install off")
+def _():
+    jid = add(MOCK + "/files/pkgs.zip", dest=FAKE + "/data/pkgy", install=False)[0]
+    j = wait_job(jid)
+    assert j["state"] == "done" and "install is off" in j["note"], j
+
+
+@test("archive inside an archive is extracted")
+def _():
+    build_archives()
+    src = os.path.join(WORK, "innersrc")
+    os.makedirs(os.path.join(src, "Pack"), exist_ok=True)
+    shutil.copy(FILES + "/solid.7z", os.path.join(src, "Pack", "PPSA22222.7z"))
+    zip_tree(FILES + "/outer.zip", src, "Pack")
+    jid = add(MOCK + "/files/outer.zip", dest=FAKE + "/mnt/usb0/homebrew", delete_archive=True)[0]
+    j = wait_job(jid)
+    assert j["state"] == "done", j
+    check_game(FAKE + "/mnt/usb0/homebrew/PPSA22222")
+    assert not os.path.exists(FAKE + "/mnt/usb0/homebrew/Pack/PPSA22222.7z"), os.listdir(FAKE + "/mnt/usb0/homebrew")
+
+
+@test("custom subfolder keeps the game and explains scan depth")
+def _():
+    src = os.path.join(WORK, "subsrc")
+    make_game(os.path.join(src, "Wrap", "deeper"), "PPSA77777", big=100_000)
+    with open(os.path.join(src, "Wrap", "nfo.txt"), "w") as f:
+        f.write("x")
+    zip_tree(FILES + "/sub.zip", src, "Wrap")
+    jid = add(MOCK + "/files/sub.zip", dest=FAKE + "/data/homebrew/MyGames")[0]
+    j = wait_job(jid)
+    assert j["state"] == "done", j
+    assert os.path.exists(FAKE + "/data/homebrew/MyGames/PPSA77777/sce_sys/param.json"), j
+    assert "scan_depth=2" in j["note"], j["note"]
+
+
 @test("elf moved to OnionHEN payloads")
 def _():
     make_file(os.path.join(FILES, "tool.elf"), 50_000)

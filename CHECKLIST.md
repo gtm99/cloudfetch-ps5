@@ -14,7 +14,7 @@ Setup: load your exploit, then kstuff, then ShadowMountPlus as usual.
 
 ## Stage a: web server, UI, plain HTTP
 
-- [ ] A notification appears: "CloudFetch 0.5.0 / Open http://<ip>:9595".
+- [ ] A notification appears: "CloudFetch 0.6.0 / Open http://<ip>:9595".
 - [ ] `http://<ip>:9595` opens from a phone or PC, and the Queue, Settings and Log tabs work.
 - [ ] The PS5 browser opens the UI.
   - Set *Open browser on start* in Settings, then send the ELF again.
@@ -75,6 +75,9 @@ Setup: load your exploit, then kstuff, then ShadowMountPlus as usual.
   - `.part1.rar`
 - [ ] Zip with a password: the wrong password gives a clear error, and the right one works.
 - [ ] *Delete archive after extracting* removes all the parts.
+- [ ] A 7z or zip whose game sits inside extra folders (for example `Game Name/PPSAxxxxx/`), extracted to
+      `/data/homebrew`: the note says "Moved game folder … up", and the game appears on the home screen.
+- [ ] An archive that contains a `.pkg` in a subfolder: the note says "Installing … from the extracted files".
 - [ ] Internal storage: extracted files are mode 777. Check with FTP.
 - [ ] An encrypted 7z gives the "re-pack as zip" message.
 
