@@ -110,6 +110,7 @@ cloudfetch/
 ├── tools/bin2c.py         embeds web/ and the CA bundle in the ELF
 ├── third_party/cjson/     cJSON 1.7.18 (MIT)
 ├── web/                   index.html, app.js, style.css (ES5)
+├── app/                   home-screen app: src/main.cpp, sce_sys/ (param.json, icon0.png), build-app.sh
 ├── src/
 │   ├── main.c             startup, single instance, signals, notifications
 │   ├── httpd.c            small threaded HTTP/1.1 server
@@ -154,7 +155,7 @@ mbedTLS 3.6.4, curl 8.11.1 and libarchive 3.8.1.
 ```sh
 sudo apt install libcurl4-openssl-dev libarchive-dev libmbedtls-dev zip p7zip-full python3
 make -f Makefile.posix
-make -f Makefile.posix test          # 45 end-to-end tests with mocked cloud services
+make -f Makefile.posix test          # 46 end-to-end tests with mocked cloud services
 ./cloudfetch-posix -p 9595 -d ./data # then open http://localhost:9595
 ```
 
@@ -181,6 +182,35 @@ Payload Manager, ps5upload's payload sender and etaHEN's payload menu also work.
 You get a PS5 notification: **"CloudFetch 0.6.0 / Open http://192.168.1.50:9595"**.
 - If *Open browser on start* is on, the PS5 browser opens at that page. It is off by default.
 - From a phone or PC, open the address shown.
+
+### Home-screen app (CloudFetch tile)
+
+`PPSA99595.zip` holds a title folder that ShadowMountPlus puts on the home screen. It carries its own copy of
+`cloudfetch.elf`.
+
+1. Unzip it and copy the `PPSA99595` folder to `/data/homebrew/` over FTP, so that
+   `/data/homebrew/PPSA99595/eboot.bin` exists.
+2. Wait about 15 seconds. A **CloudFetch** tile appears on the home screen.
+3. Open it after your exploit chain has run. The app:
+   - asks CloudFetch on 127.0.0.1:9595 whether it is running,
+   - if not, sends its copy of the payload to elfldr on port 9021,
+   - then asks CloudFetch to open its page in the PS5 web browser.
+
+The app shows the address to use from a phone or PC, and any error. Downloads run in the payload, so they keep
+going after you close the app. If you changed CloudFetch's port from 9595, the app cannot find it; open the page
+in the browser yourself.
+
+To rebuild the app, build `cloudfetch.elf` first, then:
+
+```sh
+git clone https://github.com/MiladRTX/ps5-homebrew-starter   # its kit/ folder is ps5-native-app-boilerplate
+app/build-app.sh ps5-homebrew-starter/kit                     # → app/build/PPSA99595 and PPSA99595.zip
+```
+
+The kit needs clang-18, lld-18, ninja, python3, wget and unzip. It downloads its own pinned payload SDK and
+zlib. If zlib.net is unreachable, put zlib-1.3.2.tar.gz from the GitHub release in
+`<kit>/.deps/native/zlib/`. The hash is the same. The app source is GPL-3.0, because it builds on the kit's
+GPL-3.0 renderer.
 
 ### Auto-start with OnionHEN
 
@@ -313,7 +343,7 @@ CloudFetch uses its own setting, which defaults to 10101.
 
 ## Limitations and untested parts
 
-The Linux build passes all 45 end-to-end tests. They cover the download engine, resume, each cloud handler
+The Linux build passes all 46 end-to-end tests. They cover the download engine, resume, each cloud handler
 (mocked), all archive formats, lists, the kstuff and install paths (faked), the proxy, the PIN, ports, single
 instance and shutdown. The PS5 build compiles and links with the SDK.
 

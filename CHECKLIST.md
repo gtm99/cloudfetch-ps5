@@ -14,7 +14,7 @@ Setup: load your exploit, then kstuff, then ShadowMountPlus as usual.
 
 ## Stage a: web server, UI, plain HTTP
 
-- [ ] A notification appears: "CloudFetch 0.6.0 / Open http://<ip>:9595".
+- [ ] A notification appears: "CloudFetch 0.7.0 / Open http://<ip>:9595".
 - [ ] `http://<ip>:9595` opens from a phone or PC, and the Queue, Settings and Log tabs work.
 - [ ] The PS5 browser opens the UI.
   - Set *Open browser on start* in Settings, then send the ELF again.
@@ -105,3 +105,13 @@ Setup: load your exploit, then kstuff, then ShadowMountPlus as usual.
 
 - [ ] Copy `cloudfetch.elf` and an empty `cloudfetch.elf.auto_start` to `/data/OnionHEN/payloads/` and reboot.
       CloudFetch starts after OnionHEN, and any unfinished queue resumes.
+
+## Home-screen app
+
+- [ ] Copy `PPSA99595` to `/data/homebrew/`. The CloudFetch tile appears on the home screen within about 15 seconds.
+- [ ] With CloudFetch **not** running, open the tile. It says "Starting CloudFetch...", then opens the browser on
+      the CloudFetch page.
+- [ ] With CloudFetch already running, open the tile. It does not restart the payload, so running downloads
+      keep their progress, and it opens the browser.
+- [ ] Close the app. Downloads keep going.
+- [ ] Before running the exploit chain, open the tile. It says "No ELF loader on port 9021".
