@@ -1,0 +1,54 @@
+# CloudFetch - Linux build for testing downloads, cloud links and extraction on a PC.
+#
+#   sudo apt install build-essential python3 libcurl4-openssl-dev libarchive-dev libmbedtls-dev
+#   make -f Makefile.posix
+#   ./cloudfetch-posix -p 9595 -d ./cfdata      # then open http://localhost:9595
+#   make -f Makefile.posix test                 # automated tests (needs python3, zip, 7z)
+#
+# PS5-only features are simulated: notifications go to the log, package installs are refused
+# unless CF_FAKE_INSTALL=ok, kstuff state comes from CF_FAKE_KSTUFF=active|inactive, and
+# CF_ROOT_PREFIX=/some/dir makes /data and /mnt/usbN live under that folder.
+
+CC      ?= cc
+VERSION := $(shell cat VERSION 2>/dev/null || echo 0.0.0)
+ELF     := cloudfetch-posix
+BUILD   := build/posix
+
+SRC := src/main.c src/api.c src/httpd.c src/queue.c src/pipeline.c src/download.c \
+       src/resolve.c src/mega.c src/extract.c src/smp.c src/storage.c src/serve.c \
+       src/config.c src/log.c src/util.c src/platform_common.c src/platform_posix.c \
+       third_party/cjson/cJSON.c
+GEN := $(BUILD)/assets.c $(BUILD)/cabundle.c
+WEB := web/index.html web/app.js web/style.css
+
+CFLAGS ?= -O1 -g
+CFLAGS += -Wall -Wextra -Wno-unused-parameter -Wno-sign-compare -Wno-missing-field-initializers \
+          -Wno-unused-function -Wno-format-truncation -Isrc -D_GNU_SOURCE -DAPP_VERSION=\"$(VERSION)\" -pthread
+LDLIBS := $(shell pkg-config --libs libcurl libarchive 2>/dev/null || echo -lcurl -larchive) \
+          -lmbedcrypto -lpthread
+
+all: $(ELF)
+
+$(BUILD)/assets.c: $(WEB) tools/bin2c.py
+	@mkdir -p $(BUILD)
+	python3 tools/bin2c.py $@ asset_index_html=web/index.html asset_app_js=web/app.js asset_style_css=web/style.css
+
+$(BUILD)/cabundle.c: certs/cacert.pem tools/bin2c.py
+	@mkdir -p $(BUILD)
+	python3 tools/bin2c.py $@ cf_cabundle=certs/cacert.pem
+
+$(ELF): $(SRC) $(GEN) src/*.h Makefile.posix
+	$(CC) $(CFLAGS) -o $@ $(SRC) $(GEN) $(LDLIBS)
+
+# Sanitizer build for hunting memory bugs
+asan:
+	$(MAKE) -f Makefile.posix clean
+	$(MAKE) -f Makefile.posix CFLAGS="-O1 -g -fsanitize=address,undefined -fno-omit-frame-pointer"
+
+test: $(ELF)
+	python3 -I tests/run_tests.py ./$(ELF)
+
+clean:
+	rm -rf build/posix $(ELF)
+
+.PHONY: all asan test clean

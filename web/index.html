@@ -1,0 +1,176 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>CloudFetch</title>
+<link rel="stylesheet" href="/style.css">
+</head>
+<body>
+<div id="login" class="overlay hidden">
+  <div class="card login-card">
+    <h2>CloudFetch</h2>
+    <p>Enter the PIN.</p>
+    <input id="pin" type="password" inputmode="numeric" autocomplete="off" placeholder="PIN">
+    <button id="pinBtn" class="btn primary">Unlock</button>
+    <p id="pinErr" class="err"></p>
+  </div>
+</div>
+
+<header>
+  <div class="brand">CloudFetch <span id="ver"></span></div>
+  <div id="chips" class="chips"></div>
+  <div class="top-actions">
+    <button id="tabQueue" class="btn tab active">Queue</button>
+    <button id="tabSettings" class="btn tab">Settings</button>
+    <button id="tabLog" class="btn tab">Log</button>
+  </div>
+</header>
+
+<main>
+  <section id="pageQueue">
+    <div class="card">
+      <h2>Add downloads</h2>
+      <label for="links">Links (one per line)</label>
+      <textarea id="links" rows="4" placeholder="https://drive.google.com/file/d/...&#10;https://www.dropbox.com/s/...?dl=0&#10;davs://user:pass@cloud.example.com/remote.php/dav/files/me/Games/"></textarea>
+
+      <div class="row">
+        <div class="col">
+          <label for="dest">Save to</label>
+          <select id="dest"></select>
+          <input id="customDest" class="hidden" type="text" placeholder="/mnt/usb0/homebrew">
+          <p id="destHint" class="hint"></p>
+        </div>
+        <div class="col">
+          <label for="elfAction">.elf files</label>
+          <select id="elfAction">
+            <option value="keep">Just save them</option>
+            <option value="payloads">Move to /data/OnionHEN/payloads</option>
+            <option value="send">Send to elfldr (port 9021)</option>
+          </select>
+        </div>
+      </div>
+
+      <div class="checks">
+        <label class="check"><input type="checkbox" id="optExtract" checked> Extract .zip / .7z / .rar</label>
+        <label class="check"><input type="checkbox" id="optDelete"> Delete archive after extracting</label>
+        <label class="check"><input type="checkbox" id="optInstall" checked> Install .pkg files</label>
+        <label class="check"><input type="checkbox" id="optStream"> Install .pkg straight from the link (no copy saved)</label>
+        <label class="check"><input type="checkbox" id="optOne"> All links are parts of one archive</label>
+        <label class="check"><input type="checkbox" id="optRescan" checked> Ask ShadowMountPlus to rescan</label>
+      </div>
+
+      <div class="row">
+        <div class="col">
+          <label for="password">Archive password (optional)</label>
+          <input id="password" type="password" autocomplete="off">
+        </div>
+        <div class="col">
+          <label for="auth">Authorization header (optional)</label>
+          <input id="auth" type="text" autocomplete="off" placeholder="Bearer ... or Basic ...">
+        </div>
+      </div>
+
+      <div class="buttons">
+        <button id="addBtn" class="btn primary big">Add to queue</button>
+      </div>
+
+      <details>
+        <summary>Load a list of links from a URL</summary>
+        <label for="listUrl">List address (.txt with one link per line, or .json)</label>
+        <input id="listUrl" type="text" placeholder="https://example.com/my-dumps.json">
+        <button id="listBtn" class="btn big">Load list</button>
+      </details>
+      <p id="addMsg" class="msg"></p>
+    </div>
+
+    <div class="card">
+      <div class="queue-head">
+        <h2>Queue</h2>
+        <button id="clearBtn" class="btn">Clear finished</button>
+      </div>
+      <div id="jobs"><p class="hint">Nothing queued yet.</p></div>
+    </div>
+  </section>
+
+  <section id="pageSettings" class="hidden">
+    <div class="card">
+      <h2>Settings</h2>
+      <div class="row">
+        <div class="col">
+          <label for="sPort">Web UI port (restart to apply)</label>
+          <input id="sPort" type="number" min="1" max="65535">
+        </div>
+        <div class="col">
+          <label for="sPin">PIN (digits, empty = no PIN)</label>
+          <input id="sPin" type="password" inputmode="numeric" autocomplete="off" placeholder="unchanged">
+        </div>
+      </div>
+      <div class="row">
+        <div class="col">
+          <label for="sParallel">Downloads at the same time</label>
+          <select id="sParallel"><option>1</option><option>2</option><option>3</option><option>4</option></select>
+        </div>
+        <div class="col">
+          <label for="sRetries">Retries per file</label>
+          <input id="sRetries" type="number" min="0" max="100">
+        </div>
+        <div class="col">
+          <label for="sSpeed">Speed limit KB/s (0 = none)</label>
+          <input id="sSpeed" type="number" min="0">
+        </div>
+      </div>
+      <div class="row">
+        <div class="col">
+          <label for="sDest">Default folder ("Auto")</label>
+          <input id="sDest" type="text">
+        </div>
+        <div class="col">
+          <label for="sImgDest">Default folder for disk images</label>
+          <input id="sImgDest" type="text">
+        </div>
+      </div>
+      <div class="row">
+        <div class="col">
+          <label for="sRatio">Unknown extracted size, % of archive</label>
+          <input id="sRatio" type="number" min="0" max="1000">
+        </div>
+        <div class="col">
+          <label for="sSmpPort">ShadowMountPlus API port</label>
+          <input id="sSmpPort" type="number" min="1" max="65535">
+        </div>
+      </div>
+      <div class="checks">
+        <label class="check"><input type="checkbox" id="sNotifyDone"> PS5 notification when a job finishes</label>
+        <label class="check"><input type="checkbox" id="sNotifyErr"> PS5 notification when a job fails</label>
+        <label class="check"><input type="checkbox" id="sRescan"> Allow ShadowMountPlus rescans</label>
+        <label class="check"><input type="checkbox" id="sChmod"> chmod 777 results on internal storage</label>
+        <label class="check"><input type="checkbox" id="sBrowser"> Open the PS5 browser when the app starts</label>
+        <label class="check"><input type="checkbox" id="sKeep"> Keep partial files when cancelling</label>
+      </div>
+      <div class="buttons">
+        <button id="saveSettings" class="btn primary big">Save settings</button>
+        <button id="rescanBtn" class="btn big">Rescan ShadowMountPlus now</button>
+      </div>
+      <p id="setMsg" class="msg"></p>
+    </div>
+    <div class="card danger">
+      <h2>Stop CloudFetch</h2>
+      <p>Running downloads pause and continue the next time you load the payload.</p>
+      <button id="shutdownBtn" class="btn danger big">Shut down</button>
+    </div>
+  </section>
+
+  <section id="pageLog" class="hidden">
+    <div class="card">
+      <div class="queue-head">
+        <h2>Log</h2>
+        <button id="logRefresh" class="btn">Refresh</button>
+      </div>
+      <pre id="log"></pre>
+    </div>
+  </section>
+</main>
+<script src="/app.js"></script>
+</body>
+</html>

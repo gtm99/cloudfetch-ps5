@@ -1,0 +1,7 @@
+/deps/
+/build/
+/cloudfetch.elf
+/cloudfetch-posix
+/cloudfetch-posix-asan
+*.o
+__pycache__/
