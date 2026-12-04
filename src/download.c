@@ -39,6 +39,9 @@ static void common_opts(CURL *c, const char *url) {
   blob.flags = CURL_BLOB_NOCOPY;
   curl_easy_setopt(c, CURLOPT_URL, url);
   curl_easy_setopt(c, CURLOPT_CAINFO_BLOB, &blob);
+#if !CF_IS_PS5
+  if (getenv("CF_TEST_CA_FILE")) curl_easy_setopt(c, CURLOPT_CAINFO, getenv("CF_TEST_CA_FILE")); /* behind a TLS proxy */
+#endif
   curl_easy_setopt(c, CURLOPT_FOLLOWLOCATION, 1L);
   curl_easy_setopt(c, CURLOPT_MAXREDIRS, 20L);
   curl_easy_setopt(c, CURLOPT_USERAGENT, g_cfg.user_agent[0] ? g_cfg.user_agent : APP_NAME);

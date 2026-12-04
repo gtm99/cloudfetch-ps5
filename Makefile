@@ -51,7 +51,7 @@ $(BUILD)/cabundle.c: certs/cacert.pem tools/bin2c.py
 	@mkdir -p $(BUILD)
 	python3 tools/bin2c.py $@ cf_cabundle=certs/cacert.pem
 
-$(ELF): $(SRC) $(GEN) src/*.h Makefile $(DEPS)/lib/libcurl.a $(DEPS)/lib/libarchive.a
+$(ELF): $(SRC) $(GEN) src/*.h Makefile VERSION $(DEPS)/lib/libcurl.a $(DEPS)/lib/libarchive.a
 	$(CC) $(CFLAGS) -o $@ $(SRC) $(GEN) $(LDADD)
 
 send: $(ELF)

@@ -148,8 +148,8 @@ static int do_check(void) {
   g_state = newer && elf.url[0] ? US_AVAILABLE : US_UPTODATE;
   g_step[0] = 0;
   pthread_mutex_unlock(&g_mu);
-  cJSON_Delete(o);
   LOGI("update: latest release %s, running %s%s", tag->valuestring, APP_VERSION, newer ? " -> update available" : "");
+  cJSON_Delete(o);
   if (newer && !elf.url[0]) {
     set_error("Release %s has no cloudfetch.elf", g_latest);
     return -1;
@@ -335,13 +335,14 @@ static void *update_thread(void *arg) {
       if (do_check() == 0 && g_state == US_AVAILABLE) {
         if (queue_active_count() == 0) {
           do_apply();
-          next_auto = now_ms() + 24LL * 3600 * 1000;
+          next_auto = now_ms() + 6LL * 3600 * 1000;
         } else {
           LOGI("update: %s is ready; waiting until downloads finish", g_latest);
           next_auto = now_ms() + 10LL * 60 * 1000;
         }
       } else {
-        next_auto = now_ms() + (g_state == US_ERROR ? 3600LL : 24LL * 3600) * 1000;
+        /* no release yet / GitHub unreachable: try again soon; otherwise every 6 hours */
+        next_auto = now_ms() + (g_state == US_ERROR ? 10LL * 60 : 6LL * 3600) * 1000;
       }
     }
     pthread_mutex_lock(&g_mu);

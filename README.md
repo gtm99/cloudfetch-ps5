@@ -243,7 +243,7 @@ you set a PIN.
 CloudFetch updates itself from the releases of
 [github.com/gtm99/cloudfetch-ps5](https://github.com/gtm99/cloudfetch-ps5):
 
-- **Automatic:** it checks 90 seconds after starting, then once a day. When nothing is downloading, it updates.
+- **Automatic:** it checks 90 seconds after starting, then every 6 hours (10 minutes after a failed check). When nothing is downloading, it updates.
 - **Manual:** use *Settings → Updates → Check for updates*, then **Update now**.
 - **What an update does:**
   1. Downloads the new `cloudfetch.elf` and checks its SHA-256 against the release.

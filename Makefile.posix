@@ -37,7 +37,7 @@ $(BUILD)/cabundle.c: certs/cacert.pem tools/bin2c.py
 	@mkdir -p $(BUILD)
 	python3 tools/bin2c.py $@ cf_cabundle=certs/cacert.pem
 
-$(ELF): $(SRC) $(GEN) src/*.h Makefile.posix
+$(ELF): $(SRC) $(GEN) src/*.h Makefile.posix VERSION
 	$(CC) $(CFLAGS) -o $@ $(SRC) $(GEN) $(LDLIBS)
 
 # Sanitizer build for hunting memory bugs
